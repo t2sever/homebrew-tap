@@ -1,0 +1,57 @@
+name: Update gfcli formula
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-gfcli-formula
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Resolve latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api repos/t2sever/gfcli/releases/latest --jq .tag_name)"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Unexpected release tag: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Update formula
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          url="https://github.com/t2sever/gfcli/archive/refs/tags/${TAG}.tar.gz"
+          curl --fail --location --silent --show-error "$url" --output gfcli.tar.gz
+          sha256="$(sha256sum gfcli.tar.gz | cut -d ' ' -f 1)"
+          export URL="$url" SHA256="$sha256"
+          ruby -pi -e 'sub(%r{url "https://github.com/t2sever/gfcli/archive/refs/tags/v[^\"]+\.tar\.gz"}, %Q{url "#{ENV.fetch("URL")}"})' Formula/gfcli.rb
+          ruby -pi -e 'sub(/^  sha256 "[0-9a-f]+"$/, %Q{  sha256 "#{ENV.fetch("SHA256")}"})' Formula/gfcli.rb
+          ruby -c Formula/gfcli.rb
+
+      - name: Commit update
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          if git diff --quiet -- Formula/gfcli.rb; then
+            echo "Formula is already current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/gfcli.rb
+          git commit -m "Update gfcli to version ${TAG#v}"
+          git push
